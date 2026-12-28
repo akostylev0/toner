@@ -626,7 +626,7 @@ mod tests {
     use bitvec::bitvec;
     use rstest::*;
 
-    use crate::tests::make_shared_dag;
+    use crate::{ser::CellSerializeExt, tests::make_shared_dag};
 
     #[test]
     fn serialize_shared_dag_in_linear_time() {
@@ -638,6 +638,29 @@ mod tests {
         let got = BagOfCells::deserialize(bytes).unwrap();
 
         assert_eq!(got.single_root().unwrap().hash(), root.hash());
+    }
+
+    /// Transaction `0c185e93...` from testnet block `(0, 8000000000000000, 112533245)`:
+    /// 670 unique cells, but 323250 when expanded as a tree.
+    #[test]
+    fn real_transaction_with_shared_cells() {
+        let bytes = include_bytes!("testdata/shared_cells_tx.boc");
+
+        let boc = BagOfCells::deserialize(bytes).unwrap();
+        let root = boc.single_root().unwrap();
+        let copy = root.to_cell(()).unwrap();
+        let packed = BagOfCells::from_root(copy)
+            .serialize(BagOfCellsArgs {
+                has_idx: false,
+                has_crc32c: true,
+            })
+            .unwrap();
+
+        assert_eq!(
+            hex::encode(root.as_ref().hash()),
+            "0c185e936c0b3cdd45cd16ac64ac9c48bc1ae7c73e22a851486f1d35c362ece2"
+        );
+        assert_eq!(packed, bytes);
     }
 
     // TODO[akostylev0]: use base64
