@@ -5,6 +5,8 @@ mod kind;
 mod level_mask;
 
 pub use boc_iter::BagOfCellsIter;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use level_mask::LevelMask;
 
 use core::{
     fmt::{self, Debug},
@@ -16,7 +18,7 @@ use bitvec::{order::Msb0, vec::BitVec};
 use digest::{Digest, Output};
 
 use crate::{
-    cell::{hasher::CellHasher, iter::CellIter, kind::ExoticCellKind, level_mask::LevelMask},
+    cell::{hasher::CellHasher, iter::CellIter, kind::ExoticCellKind},
     de::{CellDeserialize, CellDeserializeAs, CellParser, CellParserError},
     ser::CellBuilder,
 };
@@ -257,7 +259,7 @@ mod tests {
         r#as::{Data, Ref},
         bits::{NBits, NoArgs, ser::BitWriterExt},
         ser::CellSerializeExt,
-        tests::assert_store_parse_as_eq,
+        tests::{assert_store_parse_as_eq, make_shared_dag},
     };
 
     use super::*;
@@ -350,5 +352,25 @@ mod tests {
         let a = make_cell(b'A', vec![c.clone()]);
         let b = make_cell(b'B', vec![c]);
         make_cell(b'R', vec![a, b])
+    }
+
+    #[test]
+    fn hash_shared_dag_in_linear_time() {
+        let root = make_shared_dag(200);
+
+        let (depth, hash) = root.level_hash(0);
+
+        assert_eq!(depth, 200);
+        assert_eq!(hash, root.as_ref().hash());
+    }
+
+    #[test]
+    fn to_cell_keeps_references_shared() {
+        let root = make_shared_dag(200);
+
+        let got = root.to_cell(()).unwrap();
+
+        assert!(Arc::ptr_eq(&got.references[0], &root.references[0]));
+        assert!(Arc::ptr_eq(&got.references[1], &root.references[1]));
     }
 }

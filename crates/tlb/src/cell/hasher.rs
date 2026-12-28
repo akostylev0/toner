@@ -1,8 +1,13 @@
 use digest::{Digest, Output};
+use std::collections::HashMap;
 use std::iter::once;
+use std::ptr;
 use std::sync::Arc;
 
-use crate::{Cell, cell::level_mask::LevelMask};
+use crate::{
+    Cell,
+    cell::{iter::Frame, level_mask::LevelMask},
+};
 
 #[derive(Debug, Clone)]
 pub struct CellHasher<D> {
@@ -35,14 +40,31 @@ where
 
     #[inline]
     fn compute_root(&self, cell: &Cell) -> CellHashes {
-        let aug = cell
-            .iter()
-            .augmented(|cell, children| Arc::new(Self::compute(cell, children)))
-            .last()
-            .map(|(_, hashes)| hashes)
-            .unwrap_or_default();
+        // Memoized by address: a cell shared by several parents must be hashed only once,
+        // otherwise the traversal is exponential in the depth of the DAG.
+        let mut memo: HashMap<*const Cell, Arc<CellHashes>> = HashMap::new();
+        let mut stack = vec![Frame::Visit(cell)];
 
-        Arc::into_inner(aug).expect("exactly one")
+        while let Some(frame) = stack.pop() {
+            match frame {
+                Frame::Visit(cell) if !memo.contains_key(&ptr::from_ref(cell)) => {
+                    stack.push(Frame::Emit(cell));
+                    stack.extend(cell.references.iter().map(|c| Frame::Visit(c)));
+                }
+                Frame::Emit(cell) if !memo.contains_key(&ptr::from_ref(cell)) => {
+                    let children: Vec<_> = cell
+                        .references
+                        .iter()
+                        .map(|c| Arc::clone(&memo[&Arc::as_ptr(c)]))
+                        .collect();
+                    memo.insert(cell, Arc::new(Self::compute(cell, &children)));
+                }
+                _ => {}
+            }
+        }
+
+        let root = memo.remove(&ptr::from_ref(cell)).expect("root is computed");
+        Arc::into_inner(root).expect("exactly one")
     }
 
     #[allow(clippy::chunks_exact_to_as_chunks)]

@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use crate::Cell;
+
 use core::fmt::Debug;
 
 use crate::{
@@ -21,4 +25,15 @@ where
             .unwrap(),
         value
     )
+}
+
+/// Chain of `depth` cells, each referencing the next one twice:
+/// `depth + 1` unique cells, but `2^(depth + 1) - 1` when expanded as a tree.
+pub fn make_shared_dag(depth: usize) -> Arc<Cell> {
+    (0..depth).fold(Arc::default(), |child: Arc<Cell>, _| {
+        Arc::new(Cell {
+            references: vec![child.clone(), child],
+            ..Cell::default()
+        })
+    })
 }

@@ -9,7 +9,7 @@ use std::{borrow::Cow, rc::Rc, sync::Arc};
 use impl_tools::autoimpl;
 use tlbits::ser::BitWriter;
 
-use crate::{Cell, Context, Ref, Same, bits::ser::BitWriterExt, either::Either};
+use crate::{Cell, Context, Same, bits::ser::BitWriterExt, either::Either};
 
 /// A type that can be **ser**ialized.  
 #[autoimpl(for<T: trait + ToOwned + ?Sized> Cow<'_, T>)]
@@ -136,7 +136,9 @@ impl CellSerialize for Cell {
             builder.exotic()?;
         }
         builder.write_bitslice(&self.data)?;
-        builder.store_many_as::<_, Ref>(&self.references, ())?;
+        for cell in &self.references {
+            builder.store_cell_reference(cell.clone())?;
+        }
 
         Ok(())
     }

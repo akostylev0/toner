@@ -153,6 +153,17 @@ impl CellBuilder {
         Ok(self)
     }
 
+    /// Store reference to an existing cell without copying it, so that shared cells stay shared.
+    #[inline]
+    pub(crate) fn store_cell_reference(
+        &mut self,
+        cell: Arc<Cell>,
+    ) -> Result<&mut Self, CellBuilderError> {
+        self.ensure_reference()?;
+        self.references.push(cell);
+        Ok(self)
+    }
+
     /// Convert builder to [`Cell`]
     #[inline]
     #[must_use]
