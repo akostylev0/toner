@@ -25,19 +25,6 @@ impl<'a> CellIter<'a> {
             stack: vec![Frame::Visit(root)],
         }
     }
-
-    #[inline]
-    pub(super) const fn augmented<A, F>(self, f: F) -> AugmentedCellIter<'a, F, A>
-    where
-        F: FnMut(&'a Cell, &[A]) -> A,
-        A: Clone,
-    {
-        AugmentedCellIter {
-            inner: self,
-            values: Vec::new(),
-            f,
-        }
-    }
 }
 
 impl<'a> Iterator for CellIter<'a> {
@@ -64,30 +51,6 @@ impl<'a> Iterator for CellIter<'a> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct AugmentedCellIter<'a, F, A> {
-    inner: CellIter<'a>,
-    values: Vec<A>,
-    f: F,
-}
-
-impl<'a, F, A> Iterator for AugmentedCellIter<'a, F, A>
-where
-    F: FnMut(&'a Cell, &[A]) -> A,
-    A: Clone,
-{
-    type Item = (&'a Cell, A);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let cell = self.inner.next()?;
-        let split = self.values.len() - cell.references.len();
-        let value = (self.f)(cell, &self.values[split..]);
-        self.values.truncate(split);
-        self.values.push(value.clone());
-        Some((cell, value))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,35 +72,5 @@ mod tests {
         let order: Vec<u8> = CellIter::new(&root).map(cell_name).collect();
 
         assert_eq!(order, vec![b'C', b'A', b'C', b'B', b'R']);
-    }
-
-    #[test]
-    fn augmented_tree_passes_children_values() {
-        let root = make_tree();
-
-        let result: Vec<(u8, u32)> = CellIter::new(&root)
-            .augmented(|_, children: &[u32]| children.iter().sum::<u32>() + 1)
-            .map(|(cell, sum)| (cell_name(cell), sum))
-            .collect();
-
-        assert_eq!(
-            result,
-            vec![(b'C', 1), (b'A', 2), (b'D', 1), (b'B', 2), (b'R', 5),]
-        );
-    }
-
-    #[test]
-    fn augmented_dag_no_memoization() {
-        let root = make_dag();
-
-        let result: Vec<(u8, u32)> = CellIter::new(&root)
-            .augmented(|_, children: &[u32]| children.iter().sum::<u32>() + 1)
-            .map(|(cell, sum)| (cell_name(cell), sum))
-            .collect();
-
-        assert_eq!(
-            result,
-            vec![(b'C', 1), (b'A', 2), (b'C', 1), (b'B', 2), (b'R', 5),]
-        );
     }
 }

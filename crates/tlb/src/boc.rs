@@ -1,5 +1,5 @@
 //! Collection of types related to [Bag Of Cells](https://docs.ton.org/develop/data-formats/cell-boc#bag-of-cells)
-use std::{collections::HashMap, fmt::Debug, ops::Div, sync::Arc};
+use std::{collections::HashMap, fmt::Debug, ops::Div, ptr, sync::Arc};
 
 use bitvec::mem::bits_of;
 use crc::Crc;
@@ -12,7 +12,7 @@ use crate::{
         de::{BitReader, BitReaderExt, BitUnpack},
         ser::{BitPack, BitWriter, BitWriterExt},
     },
-    cell::{BagOfCellsIter, Cell},
+    cell::{BagOfCellsIter, Cell, LevelMask},
 };
 
 /// Alias to [`BagOfCells`]
@@ -190,37 +190,51 @@ impl BitPack for BagOfCells {
     where
         W: BitWriter + ?Sized,
     {
-        let ordered_cells: Vec<_> = BagOfCellsIter::from_roots(&self.roots)
-            .augmented(|cell, child_masks| cell.level_mask_with(child_masks))
-            .unique()
-            .collect();
+        /// `(is_exotic, data, ids of references)`
+        type CellContent<'a> = (bool, &'a BitVec<u8, Msb0>, Vec<u32>);
 
-        let indices: HashMap<&Cell, u32> = ordered_cells
-            .iter()
-            .rev()
-            .enumerate()
-            .map(|(i, (c, _))| (*c, i as u32))
-            .collect();
+        // Cells are deduplicated by content using ids of already interned children:
+        // hashing `Cell` itself would traverse the whole subtree on every lookup.
+        let mut ids: HashMap<*const Cell, u32> = HashMap::new();
+        let mut interned: HashMap<CellContent<'_>, u32> = HashMap::new();
+        let mut ordered: Vec<(&Cell, Vec<u32>, LevelMask)> = Vec::new();
 
+        for cell in BagOfCellsIter::from_roots(&self.roots) {
+            if ids.contains_key(&ptr::from_ref(cell)) {
+                continue;
+            }
+
+            let refs: Vec<u32> = cell
+                .references
+                .iter()
+                .map(|c| ids[&Arc::as_ptr(c)])
+                .collect();
+            let id = *interned
+                .entry((cell.is_exotic, &cell.data, refs.clone()))
+                .or_insert_with(|| {
+                    let mask = cell.level_mask_with(refs.iter().map(|r| &ordered[*r as usize].2));
+                    ordered.push((cell, refs, mask));
+                    ordered.len() as u32 - 1
+                });
+            ids.insert(cell, id);
+        }
+
+        let last = (ordered.len() as u32).saturating_sub(1);
         RawBagOfCells {
-            cells: ordered_cells
-                .into_iter()
-                .rev()
-                .map(|(cell, mask)| RawCell {
-                    data: cell.data.clone(),
-                    references: cell
-                        .references
-                        .iter()
-                        .map(|c| *indices.get(c.as_ref()).unwrap())
-                        .collect(),
-                    is_exotic: cell.is_exotic,
-                    level: mask.value(),
-                })
-                .collect(),
             roots: self
                 .roots
                 .iter()
-                .map(|c| *indices.get(c.as_ref()).unwrap())
+                .map(|c| last - ids[&Arc::as_ptr(c)])
+                .collect(),
+            cells: ordered
+                .into_iter()
+                .rev()
+                .map(|(cell, refs, mask)| RawCell {
+                    data: cell.data.clone(),
+                    references: refs.into_iter().map(|r| last - r).collect(),
+                    is_exotic: cell.is_exotic,
+                    level: mask.value(),
+                })
                 .collect(),
         }
         .pack(writer, args)
@@ -611,6 +625,43 @@ mod tests {
     use base64::{Engine, engine::general_purpose::STANDARD as base64_standard};
     use bitvec::bitvec;
     use rstest::*;
+
+    use crate::{ser::CellSerializeExt, tests::make_shared_dag};
+
+    #[test]
+    fn serialize_shared_dag_in_linear_time() {
+        let root = make_shared_dag(200);
+
+        let bytes = BagOfCells::from_root(root.clone())
+            .serialize(BagOfCellsArgs::default())
+            .unwrap();
+        let got = BagOfCells::deserialize(bytes).unwrap();
+
+        assert_eq!(got.single_root().unwrap().hash(), root.hash());
+    }
+
+    /// Transaction `0c185e93...` from testnet block `(0, 8000000000000000, 112533245)`:
+    /// 670 unique cells, but 323250 when expanded as a tree.
+    #[test]
+    fn real_transaction_with_shared_cells() {
+        let bytes = include_bytes!("testdata/shared_cells_tx.boc");
+
+        let boc = BagOfCells::deserialize(bytes).unwrap();
+        let root = boc.single_root().unwrap();
+        let copy = root.to_cell(()).unwrap();
+        let packed = BagOfCells::from_root(copy)
+            .serialize(BagOfCellsArgs {
+                has_idx: false,
+                has_crc32c: true,
+            })
+            .unwrap();
+
+        assert_eq!(
+            hex::encode(root.as_ref().hash()),
+            "0c185e936c0b3cdd45cd16ac64ac9c48bc1ae7c73e22a851486f1d35c362ece2"
+        );
+        assert_eq!(packed, bytes);
+    }
 
     // TODO[akostylev0]: use base64
     #[rstest]
